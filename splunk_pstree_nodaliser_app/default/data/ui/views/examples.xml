@@ -186,4 +186,64 @@
       </table>
     </panel>
   </row>
+
+  <row>
+    <panel>
+      <html>
+        <p>
+          <b>Combining with Sysmon network connections (EventCode=3).</b> Process ancestry is a
+          strict one-parent tree, but a network connection isn't: one process can reach many
+          destinations, and one destination can be reached by many processes. Rather than force
+          network edges into <code>pstreenode</code>'s tree, run the EventCode=3 side as its own
+          process → endpoint edge list and union it onto the tree edges with <code>append</code>,
+          tagging each row's <code>edge_type</code>. The combined rows still just have
+          <code>parent</code>/<code>child</code>, so they drop straight into the same
+          force-directed graph as everything else above — network endpoint nodes and edges are
+          drawn in amber, dashed, to tell them apart from process ancestry. This does not feed the
+          dendrogram: <code>d3.stratify()</code> needs exactly one parent per node, which breaks
+          the moment two processes share a destination (a common, often interesting case — e.g.
+          shared C2/pivot infrastructure).
+        </p>
+      </html>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>8. Combining process tree + network connections</title>
+      <table>
+        <search>
+          <query>index=sysmon EventCode=1
+| fields *
+| pstreenode child=Image parent=ParentImage
+| eval edge_type="process_tree"
+| table root parent child depth edge_type
+| append
+    [ search index=sysmon EventCode=3
+      | stats count as event_count by Image DestinationIp DestinationPort Protocol
+      | eval parent=Image, child="endpoint:".DestinationIp.":".DestinationPort
+      | eval edge_type="network", depth=0, root=""
+      | table root parent child depth edge_type event_count ]</query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>8b. Live combined graph (synthetic demo — runs out of the box)</title>
+      <html>
+        <div id="force-graph-viz-combined" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+    <panel>
+      <title>8c. Live combined graph (Sysmon data)</title>
+      <html>
+        <div id="force-graph-viz-combined-sysmon" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+  </row>
+
 </form>

@@ -20,6 +20,44 @@ require([
         ' | pstreenode child=Image parent=ParentImage' +
         ' | table root parent child depth lineage_path';
 
+    // Process ancestry (pstreenode, EventCode=1) is a strict one-parent tree. Network
+    // connections (EventCode=3) are not: one process can reach many destinations, and one
+    // destination can be reached by many processes. Rather than force network edges into
+    // pstreenode's tree, union the two as a plain edge list - tree edges plus process->endpoint
+    // edges, tagged with edge_type - which the force-directed graph (not the dendrogram, which
+    // needs a single parent per node) renders as one combined graph.
+    var COMBINED_DEMO_SEARCH =
+        '| makeresults' +
+        ' | eval data="WmiPrvSE.exe (2240)|powershell.exe (4976);powershell.exe (4976)|eventvwr.exe (3800);eventvwr.exe (3800)|powershell.exe (4468);powershell.exe (4468)|powershell.exe (3712);powershell.exe (3712)|ftp.exe (4540);powershell.exe (3712)|schtasks.exe (3360);powershell.exe (3712)|netsh.exe (4456);powershell.exe (3712)|csc.exe (4360);csc.exe (4360)|cvtres.exe (4808);powershell.exe (3712)|net.exe (2128);net.exe (2128)|net1.exe (4696);powershell.exe (3712)|whoami.exe (4668);WmiPrvSE.exe (2240)|whoami.exe (4396);WmiPrvSE.exe (2240)|eventvwr.exe (3816);WmiPrvSE.exe (2240)|whoami.exe (1512)"' +
+        ' | eval row=split(data,";")' +
+        ' | mvexpand row' +
+        ' | eval ParentImage=mvindex(split(row,"|"),0), Image=mvindex(split(row,"|"),1)' +
+        ' | fields *' +
+        ' | pstreenode child=Image parent=ParentImage' +
+        ' | eval edge_type="process_tree"' +
+        ' | table root parent child depth edge_type' +
+        ' | append' +
+        '     [ | makeresults' +
+        '       | eval net="powershell.exe (3712)|203.0.113.10:443;powershell.exe (3712)|203.0.113.11:8080;ftp.exe (4540)|198.51.100.5:21"' +
+        '       | eval row=split(net,";")' +
+        '       | mvexpand row' +
+        '       | eval parent=mvindex(split(row,"|"),0), child="endpoint:".mvindex(split(row,"|"),1)' +
+        '       | eval edge_type="network", depth=0, root=""' +
+        '       | table root parent child depth edge_type ]';
+
+    var COMBINED_SYSMON_SEARCH =
+        'index=sysmon EventCode=1' +
+        ' | fields *' +
+        ' | pstreenode child=Image parent=ParentImage' +
+        ' | eval edge_type="process_tree"' +
+        ' | table root parent child depth edge_type' +
+        ' | append' +
+        '     [ search index=sysmon EventCode=3' +
+        '       | stats count as event_count by Image DestinationIp DestinationPort Protocol' +
+        '       | eval parent=Image, child="endpoint:".DestinationIp.":".DestinationPort' +
+        '       | eval edge_type="network", depth=0, root=""' +
+        '       | table root parent child depth edge_type event_count ]';
+
     function loadD3(callback) {
         if (window.d3) { callback(window.d3); return; }
         var savedDefine = window.define;
@@ -44,16 +82,32 @@ require([
         return { width: width, height: height };
     }
 
+    var NETWORK_PREFIX = 'endpoint:';
+
+    function displayLabel(id) {
+        return id.indexOf(NETWORK_PREFIX) === 0 ? id.slice(NETWORK_PREFIX.length) : id;
+    }
+
     function renderForceGraph(d3, container, rows) {
         var dims = clearAndSize(container);
+
+        // A root is any node pstreenode itself never saw as a child (empty parent) - this
+        // generalises what used to be a hardcoded "does the id contain WmiPrvSE" check, so a
+        // real root process (whatever it's actually called) gets highlighted the same way the
+        // synthetic demo's root does.
+        var rootIds = {};
+        rows.forEach(function (r) { if (!r.parent) { rootIds[r.child] = true; } });
+
         var edges = rows
             .filter(function (r) { return r.parent; })
-            .map(function (r) { return { source: r.parent, target: r.child }; });
+            .map(function (r) { return { source: r.parent, target: r.child, edgeType: r.edge_type || 'process_tree' }; });
 
         var nodeIds = {};
         edges.forEach(function (e) { nodeIds[e.source] = true; nodeIds[e.target] = true; });
         rows.forEach(function (r) { nodeIds[r.child] = true; });
-        var nodes = Object.keys(nodeIds).map(function (id) { return { id: id }; });
+        var nodes = Object.keys(nodeIds).map(function (id) {
+            return { id: id, isNetwork: id.indexOf(NETWORK_PREFIX) === 0, isRoot: !!rootIds[id] };
+        });
 
         var svg = d3.select(container[0]).append('svg')
             .attr('width', dims.width).attr('height', dims.height)
@@ -67,21 +121,26 @@ require([
 
         var link = svg.append('g').selectAll('line')
             .data(edges).join('line')
-            .attr('stroke', '#8fd3ff').attr('stroke-opacity', 0.6).attr('stroke-width', 1.5);
+            .attr('stroke', function (d) { return d.edgeType === 'network' ? '#f4b740' : '#8fd3ff'; })
+            .attr('stroke-dasharray', function (d) { return d.edgeType === 'network' ? '4,3' : null; })
+            .attr('stroke-opacity', 0.6).attr('stroke-width', 1.5);
 
         var node = svg.append('g').selectAll('circle')
             .data(nodes).join('circle')
-            .attr('r', 8)
-            .attr('fill', function (d) { return d.id.indexOf('WmiPrvSE') !== -1 ? '#ff8d4a' : '#6ee7ff'; })
+            .attr('r', function (d) { return d.isNetwork ? 7 : 8; })
+            .attr('fill', function (d) {
+                if (d.isNetwork) { return '#f4b740'; }
+                return d.isRoot ? '#ff8d4a' : '#6ee7ff';
+            })
             .attr('stroke', '#111').attr('stroke-width', 1.5);
 
         var label = svg.append('g').selectAll('text')
             .data(nodes).join('text')
-            .text(function (d) { return d.id; })
+            .text(function (d) { return displayLabel(d.id); })
             .attr('fill', '#eee').attr('font-size', 10).attr('font-family', 'sans-serif')
             .attr('pointer-events', 'none');
 
-        node.append('title').text(function (d) { return d.id; });
+        node.append('title').text(function (d) { return displayLabel(d.id); });
 
         var pad = 16;
         var labelRoom = 90; // leave room for the right-flowing label text
@@ -255,5 +314,7 @@ require([
         wireUp('#dendrogram-viz', renderDendrogram, DEMO_SEARCH, '-1h', 'now');
         wireUp('#force-graph-viz-sysmon', renderForceGraph, SYSMON_SEARCH, '$time_range.earliest$', '$time_range.latest$');
         wireUp('#dendrogram-viz-sysmon', renderDendrogram, SYSMON_SEARCH, '$time_range.earliest$', '$time_range.latest$');
+        wireUp('#force-graph-viz-combined', renderForceGraph, COMBINED_DEMO_SEARCH, '-1h', 'now');
+        wireUp('#force-graph-viz-combined-sysmon', renderForceGraph, COMBINED_SYSMON_SEARCH, '$time_range.earliest$', '$time_range.latest$');
     });
 });
