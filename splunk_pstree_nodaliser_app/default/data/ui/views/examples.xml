@@ -141,6 +141,21 @@
 
   <row>
     <panel>
+      <title>4b. Live force-directed graph (Sysmon data)</title>
+      <html>
+        <div id="force-graph-viz-sysmon" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+    <panel>
+      <title>5b. Live dendrogram (Sysmon data)</title>
+      <html>
+        <div id="dendrogram-viz-sysmon" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
       <title>6. Searching for a tree containing a specific process</title>
       <table>
         <search>

@@ -14,6 +14,12 @@ require([
         ' | pstreenode child=Image parent=ParentImage' +
         ' | table root parent child depth lineage_path';
 
+    var SYSMON_SEARCH =
+        'index=sysmon EventCode=1' +
+        ' | fields *' +
+        ' | pstreenode child=Image parent=ParentImage' +
+        ' | table root parent child depth lineage_path';
+
     function loadD3(callback) {
         if (window.d3) { callback(window.d3); return; }
         var savedDefine = window.define;
@@ -77,7 +83,16 @@ require([
 
         node.append('title').text(function (d) { return d.id; });
 
+        var pad = 16;
+        var labelRoom = 90; // leave room for the right-flowing label text
         sim.on('tick', function () {
+            // Isolated nodes (no edges) only feel weak group-centering, not a link pulling them
+            // in, and can otherwise drift outside the canvas under mutual repulsion. Clamp them
+            // to stay visible rather than silently disappearing off-screen.
+            nodes.forEach(function (d) {
+                d.x = Math.max(pad, Math.min(dims.width - pad - labelRoom, d.x));
+                d.y = Math.max(pad, Math.min(dims.height - pad, d.y));
+            });
             link.attr('x1', function (d) { return d.source.x; }).attr('y1', function (d) { return d.source.y; })
                 .attr('x2', function (d) { return d.target.x; }).attr('y2', function (d) { return d.target.y; });
             node.attr('cx', function (d) { return d.x; }).attr('cy', function (d) { return d.y; });
@@ -87,13 +102,27 @@ require([
 
     function renderDendrogram(d3, container, rows) {
         var dims = clearAndSize(container);
+
+        // d3.stratify() only builds a single tree, but real data (many Sysmon hosts/sessions)
+        // usually has several independent root processes. Detect that and hang every root
+        // off one hidden synthetic super-root so a forest still renders as one dendrogram.
+        var FOREST_ROOT = '__pstreenode_forest_root__';
+        var roots = rows.filter(function (r) { return !r.parent; });
+        var treeRows = rows;
+        if (roots.length > 1) {
+            treeRows = rows
+                .filter(function (r) { return r.parent; })
+                .concat(roots.map(function (r) { return { parent: FOREST_ROOT, child: r.child }; }))
+                .concat([{ parent: null, child: FOREST_ROOT }]);
+        }
+
         var stratify = d3.stratify()
             .id(function (d) { return d.child; })
             .parentId(function (d) { return d.parent || null; });
 
         var root;
         try {
-            root = stratify(rows);
+            root = stratify(treeRows);
         } catch (e) {
             container.append('<p style="color:#c00">Could not build hierarchy: ' + e.message + '</p>');
             return;
@@ -108,19 +137,24 @@ require([
         treeLayout(root);
 
         g.selectAll('path.link')
-            .data(root.links()).join('path')
+            .data(root.links().filter(function (d) { return d.source.id !== FOREST_ROOT; }))
+            .join('path')
             .attr('class', 'link')
             .attr('fill', 'none')
             .attr('stroke', '#8fd3ff').attr('stroke-opacity', 0.6).attr('stroke-width', 1.5)
             .attr('d', d3.linkVertical().x(function (d) { return d.x; }).y(function (d) { return d.y; }));
 
         var node = g.selectAll('g.node')
-            .data(root.descendants()).join('g')
+            .data(root.descendants().filter(function (d) { return d.id !== FOREST_ROOT; }))
+            .join('g')
             .attr('transform', function (d) { return 'translate(' + d.x + ',' + d.y + ')'; });
 
         node.append('circle')
             .attr('r', 6)
-            .attr('fill', function (d) { return d.depth === 0 ? '#ff8d4a' : '#6ee7ff'; })
+            .attr('fill', function (d) {
+                var isRealRoot = d.depth === 0 || (d.parent && d.parent.id === FOREST_ROOT);
+                return isRealRoot ? '#ff8d4a' : '#6ee7ff';
+            })
             .attr('stroke', '#111').attr('stroke-width', 1.5);
 
         node.append('text')
@@ -129,34 +163,97 @@ require([
             .attr('text-anchor', 'middle').attr('dy', -10);
     }
 
-    function wireUp(containerSelector, renderFn) {
+    function renderEmptyState(container, message) {
+        clearAndSize(container);
+        container.append(
+            '<p style="color:#999;padding:16px;font-family:sans-serif;">' + message + '</p>'
+        );
+    }
+
+    // SearchManager option strings are NOT auto-templated against dashboard tokens the way a
+    // declarative XML <search> block's children are; a literal "$time_range.earliest$" gets
+    // sent straight to the dispatch endpoint and fails. Resolve "$token$" placeholders against
+    // the live token model ourselves, and re-run the search when the underlying token changes.
+    function resolveToken(tokenModel, val) {
+        if (typeof val !== 'string') { return val; }
+        var m = val.match(/^\$([^$]+)\$$/);
+        if (m && tokenModel) {
+            var resolved = tokenModel.get(m[1]);
+            return resolved !== undefined ? resolved : val;
+        }
+        return val;
+    }
+
+    function wireUp(containerSelector, renderFn, searchStr, earliestTime, latestTime) {
         var container = $(containerSelector);
         if (container.length === 0) { return; }
+        var tokenModel = mvc.Components.get('default');
         var search = new SearchManager({
             id: containerSelector.replace('#', '') + '_search',
-            search: DEMO_SEARCH,
-            earliest_time: '-1h',
-            latest_time: 'now',
+            search: searchStr,
+            earliest_time: resolveToken(tokenModel, earliestTime),
+            latest_time: resolveToken(tokenModel, latestTime),
             preview: false
         });
-        search.on('search:done', function () {
-            var resultsModel = search.data('results', { count: 0 });
-            resultsModel.on('data', function () {
-                if (!resultsModel.hasData()) { return; }
-                var raw = resultsModel.data();
-                var fieldNames = raw.fields.map(function (f) { return typeof f === 'string' ? f : f.name; });
-                var rows = raw.rows.map(function (rowArr) {
-                    var obj = {};
-                    fieldNames.forEach(function (name, i) { obj[name] = rowArr[i]; });
-                    return obj;
+
+        var watchedKeys = [earliestTime, latestTime]
+            .filter(function (v) { return typeof v === 'string' && /^\$[^$]+\$$/.test(v); })
+            .map(function (v) { return v.slice(1, -1); });
+        if (tokenModel && watchedKeys.length > 0) {
+            tokenModel.on(watchedKeys.map(function (k) { return 'change:' + k; }).join(' '), function () {
+                search.set({
+                    earliest_time: resolveToken(tokenModel, earliestTime),
+                    latest_time: resolveToken(tokenModel, latestTime)
                 });
-                loadD3(function (d3) { renderFn(d3, container, rows); });
+                search.startSearch();
             });
+        }
+
+        var resultsModel = search.data('results', { count: 0 });
+
+        function handleResults() {
+            var raw = resultsModel.data();
+            if (!raw || !raw.rows || raw.rows.length === 0) {
+                renderEmptyState(container, 'No results — adjust the index/time range above.');
+                return;
+            }
+            var fieldNames = raw.fields.map(function (f) { return typeof f === 'string' ? f : f.name; });
+            var rows = raw.rows.map(function (rowArr) {
+                var obj = {};
+                // Splunk's results model serialises an empty-string field value as JSON null;
+                // normalise back to "" so it never shows up as the literal word "null" on a node.
+                fieldNames.forEach(function (name, i) { obj[name] = rowArr[i] === null ? '' : rowArr[i]; });
+                return obj;
+            });
+            // pstreenode's own root-announcement row has child === root; when several processes
+            // share an identical blank parent (e.g. an unresolved ParentImage), that root is
+            // itself "", making this row a self-loop (child === parent === ""). It adds nothing
+            // beyond what its children already carry, so drop it before building a graph.
+            rows = rows.filter(function (r) { return !(r.child === '' && r.parent === ''); });
+            if (rows.length === 0) {
+                renderEmptyState(container, 'No results — adjust the index/time range above.');
+                return;
+            }
+            loadD3(function (d3) { renderFn(d3, container, rows); });
+        }
+
+        // The results model's 'data' event covers the common case (new non-empty results
+        // arriving), but it does not reliably fire when a search legitimately returns zero
+        // rows (no attribute change for it to detect). Force a fetch once the job is done so
+        // the empty-results case is handled too.
+        resultsModel.on('data', handleResults);
+        search.on('search:done', function () {
+            resultsModel.fetch({ success: handleResults, error: handleResults });
+        });
+        search.on('search:failed search:error', function () {
+            renderEmptyState(container, 'Search failed — check the SPL matches your environment.');
         });
     }
 
     loadD3(function () {
-        wireUp('#force-graph-viz', renderForceGraph);
-        wireUp('#dendrogram-viz', renderDendrogram);
+        wireUp('#force-graph-viz', renderForceGraph, DEMO_SEARCH, '-1h', 'now');
+        wireUp('#dendrogram-viz', renderDendrogram, DEMO_SEARCH, '-1h', 'now');
+        wireUp('#force-graph-viz-sysmon', renderForceGraph, SYSMON_SEARCH, '$time_range.earliest$', '$time_range.latest$');
+        wireUp('#dendrogram-viz-sysmon', renderDendrogram, SYSMON_SEARCH, '$time_range.earliest$', '$time_range.latest$');
     });
 });
