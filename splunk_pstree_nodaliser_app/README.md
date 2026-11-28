@@ -15,6 +15,13 @@ instead of a text block.
 
 * Ingest Process Creation Events with Parent Process information in Splunk
 
+## Examples dashboard
+
+The app ships an in-Splunk "PSTree Nodaliser Examples" dashboard (the app's default view) with a
+self-contained live demo that runs immediately on install (synthetic data, no index required),
+plus the Sysmon-based examples below as runnable, editable panels — adjust `index=`/`host=` to
+match your own data. `examples.spl` in the app directory has the same searches as plain text.
+
 ## Installation
 
 There are several ways to implement the command:
@@ -119,6 +126,35 @@ index=sysmon EventCode=1 host=victim_machine
 | pstreenode child=Image parent=ParentImage method="r"
 | table root parent child depth lineage_path
 ```
+
+### Combining with Sysmon network connections (EventCode=3)
+
+Process ancestry is a strict one-parent tree, but a network connection isn't: one process can
+reach many destinations, and one destination can be reached by many processes (shared C2/pivot
+infrastructure, for example). Rather than force network edges into `pstreenode`'s tree, run the
+`EventCode=3` side as its own process→endpoint edge list and union it onto the tree edges with
+`append`, tagging each row's `edge_type`. The combined rows still only have `parent`/`child`, so
+they feed a force-directed graph exactly like everything above — this does **not** feed a
+dendrogram, since a strict-tree layout needs exactly one parent per node, which breaks the moment
+two processes share a destination.
+
+```
+index=sysmon EventCode=1 host=victim_machine
+| fields *
+| pstreenode child=Image parent=ParentImage
+| eval edge_type="process_tree"
+| table root parent child depth edge_type
+| append
+    [ search index=sysmon EventCode=3 host=victim_machine
+      | stats count as event_count by Image DestinationIp DestinationPort Protocol
+      | eval parent=Image, child="endpoint:".DestinationIp.":".DestinationPort
+      | eval edge_type="network", depth=0, root=""
+      | table root parent child depth edge_type event_count ]
+```
+
+The examples dashboard's panels 8/8b/8c run this live, including a self-contained synthetic demo
+and a rendered force-directed graph that colours network endpoints and edges distinctly (amber,
+dashed) from process ancestry (cyan/blue).
 
 To report problems with the original tree-based app, please go to the issues section on Github
 

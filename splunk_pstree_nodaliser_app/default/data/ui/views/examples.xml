@@ -1,0 +1,249 @@
+<form version="1.1" script="examples.js">
+  <label>PSTree Nodaliser Examples</label>
+  <description>Example searches for the pstreenode command</description>
+
+  <fieldset submitButton="false">
+    <input type="time" token="time_range">
+      <label>Time range (for the Sysmon examples below)</label>
+      <default>
+        <earliest>-24h@h</earliest>
+        <latest>now</latest>
+      </default>
+    </input>
+    <input type="text" token="proc_filter">
+      <label>Process name to find (used by example 6)</label>
+      <default>powershell</default>
+    </input>
+  </fieldset>
+
+  <row>
+    <panel>
+      <html>
+        <p>
+          <b>pstreenode</b> reconstructs a process tree from a parent/child field pair and emits
+          one row per edge, annotated with <code>root</code>, <code>depth</code>,
+          <code>lineage</code> (multivalue ancestor chain) and <code>lineage_path</code>
+          (the same chain as a single string), instead of an ASCII-art tree in one field.
+          That shape feeds dendrograms and force-directed graphs directly.
+        </p>
+        <p>
+          The Sysmon-based panels below assume <code>index=sysmon EventCode=1</code> data —
+          edit the search to match your own index/sourcetype if different. The first panel is
+          self-contained synthetic data, so it always returns results.
+        </p>
+      </html>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>1. Live demo (synthetic data — runs out of the box)</title>
+      <table>
+        <search>
+          <query>
+            | makeresults
+            | eval data="WmiPrvSE.exe (2240)|powershell.exe (4976);powershell.exe (4976)|eventvwr.exe (3800);eventvwr.exe (3800)|powershell.exe (4468);powershell.exe (4468)|powershell.exe (3712);powershell.exe (3712)|ftp.exe (4540);powershell.exe (3712)|schtasks.exe (3360);powershell.exe (3712)|netsh.exe (4456);powershell.exe (3712)|csc.exe (4360);csc.exe (4360)|cvtres.exe (4808);powershell.exe (3712)|net.exe (2128);net.exe (2128)|net1.exe (4696);powershell.exe (3712)|whoami.exe (4668);WmiPrvSE.exe (2240)|whoami.exe (4396);WmiPrvSE.exe (2240)|eventvwr.exe (3816);WmiPrvSE.exe (2240)|whoami.exe (1512)"
+            | eval row=split(data,";")
+            | mvexpand row
+            | eval ParentImage=mvindex(split(row,"|"),0), Image=mvindex(split(row,"|"),1)
+            | fields *
+            | pstreenode child=Image parent=ParentImage
+            | table root parent child depth lineage_path
+          </query>
+          <earliest>-1h</earliest>
+          <latest>now</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>1b. Live force-directed graph (rendered from the demo above)</title>
+      <html>
+        <div id="force-graph-viz" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+    <panel>
+      <title>1c. Live dendrogram (rendered from the demo above)</title>
+      <html>
+        <div id="dendrogram-viz" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>2. Simple Sysmon usage</title>
+      <table>
+        <search>
+          <query>index=sysmon EventCode=1
+| fields *
+| pstreenode child=Image parent=ParentImage
+| table root parent child depth lineage_path</query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>3. Pretty Sysmon usage (with command-line detail)</title>
+      <table>
+        <search>
+          <query>index=sysmon EventCode=1
+| rex field=ParentImage "\x5c(?&lt;ParentName&gt;[^\x5c]+)$"
+| rex field=Image "\x5c(?&lt;ProcessName&gt;[^\x5c]+)$"
+| eval parent = ParentName." (".ParentProcessId.")"
+| eval child = ProcessName." (".ProcessId.")"
+| eval detail=strftime(_time,"%Y-%m-%d %H:%M:%S")." ".CommandLine
+| pstreenode child=child parent=parent detail=detail
+| table root parent child depth lineage_path detail</query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>4. Feeding a force-directed graph</title>
+      <table>
+        <search>
+          <query>index=sysmon EventCode=1
+| fields *
+| pstreenode child=Image parent=ParentImage
+| where parent!=""
+| rename parent AS source, child AS target
+| table source target root depth</query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+      </table>
+    </panel>
+    <panel>
+      <title>5. Feeding a dendrogram</title>
+      <table>
+        <search>
+          <query>index=sysmon EventCode=1
+| fields *
+| pstreenode child=Image parent=ParentImage
+| table root child parent depth lineage lineage_path</query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>4b. Live force-directed graph (Sysmon data)</title>
+      <html>
+        <div id="force-graph-viz-sysmon" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+    <panel>
+      <title>5b. Live dendrogram (Sysmon data)</title>
+      <html>
+        <div id="dendrogram-viz-sysmon" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>6. Searching for a tree containing a specific process</title>
+      <table>
+        <search>
+          <query>index=sysmon EventCode=1
+| fields *
+| pstreenode child=Image parent=ParentImage
+| search lineage_path=*$proc_filter$*
+| table root parent child depth lineage_path</query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>7. Use legacy recursive method (method="r")</title>
+      <table>
+        <search>
+          <query>index=sysmon EventCode=1
+| fields *
+| pstreenode child=Image parent=ParentImage method="r"
+| table root parent child depth lineage_path</query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <html>
+        <p>
+          <b>Combining with Sysmon network connections (EventCode=3).</b> Process ancestry is a
+          strict one-parent tree, but a network connection isn't: one process can reach many
+          destinations, and one destination can be reached by many processes. Rather than force
+          network edges into <code>pstreenode</code>'s tree, run the EventCode=3 side as its own
+          process → endpoint edge list and union it onto the tree edges with <code>append</code>,
+          tagging each row's <code>edge_type</code>. The combined rows still just have
+          <code>parent</code>/<code>child</code>, so they drop straight into the same
+          force-directed graph as everything else above — network endpoint nodes and edges are
+          drawn in amber, dashed, to tell them apart from process ancestry. This does not feed the
+          dendrogram: <code>d3.stratify()</code> needs exactly one parent per node, which breaks
+          the moment two processes share a destination (a common, often interesting case — e.g.
+          shared C2/pivot infrastructure).
+        </p>
+      </html>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>8. Combining process tree + network connections</title>
+      <table>
+        <search>
+          <query>index=sysmon EventCode=1
+| fields *
+| pstreenode child=Image parent=ParentImage
+| eval edge_type="process_tree"
+| table root parent child depth edge_type
+| append
+    [ search index=sysmon EventCode=3
+      | stats count as event_count by Image DestinationIp DestinationPort Protocol
+      | eval parent=Image, child="endpoint:".DestinationIp.":".DestinationPort
+      | eval edge_type="network", depth=0, root=""
+      | table root parent child depth edge_type event_count ]</query>
+          <earliest>$time_range.earliest$</earliest>
+          <latest>$time_range.latest$</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>8b. Live combined graph (synthetic demo — runs out of the box)</title>
+      <html>
+        <div id="force-graph-viz-combined" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+    <panel>
+      <title>8c. Live combined graph (Sysmon data)</title>
+      <html>
+        <div id="force-graph-viz-combined-sysmon" style="width:100%;min-height:420px;"></div>
+      </html>
+    </panel>
+  </row>
+
+</form>

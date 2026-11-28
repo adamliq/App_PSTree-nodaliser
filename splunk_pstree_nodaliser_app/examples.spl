@@ -45,3 +45,25 @@ index=sysmon EventCode=1 host=victim_machine
 | fields *
 | pstreenode child=Image parent=ParentImage method="r"
 | table root parent child depth lineage_path
+
+
+### Combining process tree with Sysmon network connections (EventCode=3)
+### Process ancestry is a strict one-parent tree; a network connection is not
+### (one process can reach many destinations, one destination can be reached by
+### many processes). Run EventCode=3 as its own process->endpoint edge list and
+### union it onto the tree edges with append, tagging edge_type. The combined
+### rows still only have parent/child, so they feed a force-directed graph
+### directly - this does NOT feed a dendrogram, since d3.stratify() (or any
+### other strict-tree layout) needs exactly one parent per node, which breaks
+### the moment two processes share a destination.
+index=sysmon EventCode=1 host=victim_machine
+| fields *
+| pstreenode child=Image parent=ParentImage
+| eval edge_type="process_tree"
+| table root parent child depth edge_type
+| append
+    [ search index=sysmon EventCode=3 host=victim_machine
+      | stats count as event_count by Image DestinationIp DestinationPort Protocol
+      | eval parent=Image, child="endpoint:".DestinationIp.":".DestinationPort
+      | eval edge_type="network", depth=0, root=""
+      | table root parent child depth edge_type event_count ]
