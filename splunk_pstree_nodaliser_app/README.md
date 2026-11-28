@@ -15,6 +15,13 @@ instead of a text block.
 
 * Ingest Process Creation Events with Parent Process information in Splunk
 
+## Examples dashboard
+
+The app ships an in-Splunk "PSTree Nodaliser Examples" dashboard (the app's default view) with a
+self-contained live demo that runs immediately on install (synthetic data, no index required),
+plus the Sysmon-based examples below as runnable, editable panels — adjust `index=`/`host=` to
+match your own data. `examples.spl` in the app directory has the same searches as plain text.
+
 ## Installation
 
 There are several ways to implement the command:
